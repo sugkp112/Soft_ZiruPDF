@@ -1,0 +1,52 @@
+name: Notify ZiruPDF website after release
+
+# One notification per published official release; manual retry is optional.
+# Do not run during PRs, pushes, drafts, or prereleases.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+# We do not use the public repository's built-in GITHUB_TOKEN.
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'sugkp112/Soft_ZiruPDF' && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' || github.event_name == 'release' && github.event.release.draft == false && github.event.release.prerelease == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # No checkout or execution of code from a released tag. Only dispatch
+      # the fixed main-branch workflow in the website repository.
+      - name: Trigger website sync
+        shell: bash
+        env:
+          WEBSITE_DISPATCH_TOKEN: ${{ secrets.ZIRUPDF_WEBSITE_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBSITE_DISPATCH_TOKEN:-}" ]; then
+            echo "::error::Configure ZIRUPDF_WEBSITE_DISPATCH_TOKEN in this repository's Actions secrets."
+            exit 1
+          fi
+          if [ -n "${RELEASE_TAG:-}" ] && ! [[ "$RELEASE_TAG" =~ ^(site\.)?v?[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Release tag must be a version (e.g. 3.1.0 or v3.1.0)."
+            exit 1
+          fi
+          # jq safely encodes the tag as data, never executable shell input.
+          payload="$(jq -cn --arg tag "${RELEASE_TAG:-}" '{ref:"main",inputs:{release_tag:$tag}}')"
+          status="$(curl --silent --show-error --fail-with-body --max-time 30 \
+            --request POST \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer $WEBSITE_DISPATCH_TOKEN" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --header "Content-Type: application/json" \
+            --data "$payload" \
+            --output /dev/null --write-out '%{http_code}' \
+            'https://api.github.com/repos/sugkp112/ZiruPDF/actions/workflows/sync-release.yml/dispatches')"
+          if [[ "$status" != "204" && "$status" != "200" ]]; then
+            echo "::error::Website workflow dispatch returned HTTP $status."
+            exit 1
+          fi
+          echo "Website synchronization accepted by GitHub (HTTP $status)."
+          echo "Check the website repository's Actions and Cloudflare production deployment for completion."
